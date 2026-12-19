@@ -85,7 +85,12 @@ const columns: ColumnDef<RowData, any>[] = [
   columnHelper.accessor("createdAt", {
     header: "Created At",
     cell: (info) => {
-      return new Date(info.getValue()).toLocaleString();
+      // the server and the browser format in their own locale and time zone
+      return (
+        <Typography variant="inherit" component="span" suppressHydrationWarning>
+          {new Date(info.getValue()).toLocaleString()}
+        </Typography>
+      );
     },
   }),
 ];

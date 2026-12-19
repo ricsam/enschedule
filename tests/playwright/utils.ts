@@ -92,6 +92,11 @@ const createRun = async (
     await runAtField.clear();
 
     const tomorrow = addDays(new Date(), 1);
+    if (tomorrow.getSeconds() === 0) {
+      // A datetime-local input drops ":00" seconds from its value, and fill
+      // then fails with "Malformed value"
+      tomorrow.setTime(tomorrow.getTime() - 1000);
+    }
 
     const now = format(tomorrow, "yyyy-MM-dd'T'HH:mm:ss");
     await runAtField.focus();
@@ -241,9 +246,16 @@ const reset = async (
 
   await page.goto(`${baseUrl.dashboardUrl}/admin`);
 
-  // reset enschedule
+  // reset enschedule, and wait for it to be done before looking at the tables
   await page.getByTestId("reset-enschedule").click();
-  await page.getByTestId("confirm-reset-enschedule").click();
+  await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === "/admin"
+    ),
+    page.getByTestId("confirm-reset-enschedule").click(),
+  ]);
 
   // make sure tables are empty
   await page.goto(`${baseUrl.dashboardUrl}/runs`);

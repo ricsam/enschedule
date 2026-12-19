@@ -1,27 +1,28 @@
-import { Cloud, FilterList as FilterListIcon } from "@mui/icons-material";
-import { Popover, TextField } from "@mui/material";
+import { Cloud, ViewList } from "@mui/icons-material";
 import Box from "@mui/material/Box";
-import IconButton from "@mui/material/IconButton";
 import { alpha } from "@mui/material/styles";
 import Toolbar from "@mui/material/Toolbar";
+import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
-import { useSearchParams } from "@remix-run/react";
-import type { RowSelectionState, Table } from "@tanstack/react-table";
-import React from "react";
+import type { Row, Table } from "@tanstack/react-table";
+import type { ReactNode } from "react";
 import { createContext } from "~/utils/createContext";
-import type { usePagination } from "./usePagination";
 
 export const [useTable, TableProvider] = createContext(
-  (
-    props: {
-      selected: string[];
-      table: Table<any>;
-      rowSelection: RowSelectionState;
-      setRowSelection: React.Dispatch<React.SetStateAction<RowSelectionState>>;
-    } & ReturnType<typeof usePagination>
-  ) => props,
+  (props: {
+    table: Table<any>;
+    /**
+     * The selected rows that the table shows (or holds, when it paginates
+     * itself)
+     */
+    selectedRows: Row<any>[];
+    clearSelection: () => void;
+  }) => props,
   "Table"
 );
+
+const formatCount = (count: number) =>
+  new Intl.NumberFormat("en-GB").format(count);
 
 export function EnhancedTableToolbar({
   title,
@@ -29,13 +30,13 @@ export function EnhancedTableToolbar({
   retrieved,
   msButtons,
 }: {
-  title: React.ReactNode;
+  title: ReactNode;
   totalCount: number;
   retrieved: number;
-  msButtons?: React.ReactNode;
+  msButtons?: ReactNode;
 }) {
-  const { selected } = useTable();
-  const numSelected = selected.length;
+  const { selectedRows } = useTable();
+  const numSelected = selectedRows.length;
   const isSelected = numSelected > 0;
 
   return (
@@ -80,99 +81,32 @@ export function EnhancedTableToolbar({
       ) : null}
       {!isSelected && (
         <Box display="flex" gap={2} alignItems="center" pr={1}>
-          <Box display="flex" gap={1} alignItems="center">
-            <FilterButton />
-            <Typography color="text.primary" variant="body2">
-              {new Intl.NumberFormat("en-GB").format(retrieved)}
-            </Typography>
-          </Box>
-          <Box display="flex" gap={1} alignItems="center">
-            <Cloud color={"action"} fontSize="small" />
-            <Typography
-              color="text.primary"
-              variant="body2"
-              data-puppeteer-id="rows-in-db"
-            >
-              {new Intl.NumberFormat("en-GB").format(totalCount)}
-            </Typography>
-          </Box>
+          <Tooltip title="Rows loaded" disableInteractive>
+            <Box display="flex" gap={1} alignItems="center">
+              <ViewList color="action" fontSize="small" />
+              <Typography
+                color="text.primary"
+                variant="body2"
+                data-testid="rows-loaded"
+              >
+                {formatCount(retrieved)}
+              </Typography>
+            </Box>
+          </Tooltip>
+          <Tooltip title="Rows in total" disableInteractive>
+            <Box display="flex" gap={1} alignItems="center">
+              <Cloud color="action" fontSize="small" />
+              <Typography
+                color="text.primary"
+                variant="body2"
+                data-puppeteer-id="rows-in-db"
+              >
+                {formatCount(totalCount)}
+              </Typography>
+            </Box>
+          </Tooltip>
         </Box>
       )}
     </Toolbar>
-  );
-}
-
-function FilterButton() {
-  const [anchorEl, setAnchorEl] = React.useState<HTMLButtonElement | null>(
-    null
-  );
-
-  const handleClick = (event: React.MouseEvent<HTMLButtonElement>) => {
-    setAnchorEl(event.currentTarget);
-  };
-
-  const handleClose = () => {
-    setAnchorEl(null);
-  };
-
-  const open = Boolean(anchorEl);
-
-  const [searchParams, setSearchParams] = useSearchParams();
-
-  const limit: number = Math.max(Number(searchParams.get("limit")) || 500, 0);
-  const offset: number = Math.max(Number(searchParams.get("offset")) || 0, 0);
-
-  const setLimit = (limit: number) => {
-    setSearchParams((params) => {
-      params.set("limit", String(limit));
-      return params;
-    });
-  };
-
-  const setOffset = (offset: number) => {
-    setSearchParams((params) => {
-      params.set("offset", String(offset));
-      return params;
-    });
-  };
-
-  return (
-    <>
-      <IconButton size="small" onClick={handleClick}>
-        <FilterListIcon fontSize="small" />
-      </IconButton>
-      <Popover
-        open={open}
-        anchorEl={anchorEl}
-        onClose={handleClose}
-        anchorOrigin={{
-          vertical: "bottom",
-          horizontal: "center",
-        }}
-        transformOrigin={{
-          vertical: "top",
-          horizontal: "center",
-        }}
-      >
-        <TextField
-          label="Limit"
-          type="number"
-          variant="filled"
-          value={limit}
-          onChange={(ev) => {
-            setLimit(Number(ev.target.value));
-          }}
-        />
-        <TextField
-          label="Offset"
-          type="number"
-          variant="filled"
-          value={offset}
-          onChange={(ev) => {
-            setOffset(Number(ev.target.value));
-          }}
-        />
-      </Popover>
-    </>
   );
 }

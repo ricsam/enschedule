@@ -5,6 +5,7 @@ import type { Params } from "@remix-run/react";
 import { useHref, useLoaderData } from "@remix-run/react";
 import { RootLayout } from "~/components/Layout";
 import RunsTable from "~/components/RunsTable";
+import { getRunsListOptions } from "~/components/runsTableParams";
 import { getWorker } from "~/createWorker.server";
 import type { Breadcrumb, DashboardWorker } from "~/types";
 import { extendBreadcrumbs } from "~/utils/extendBreadcrumbs";
@@ -31,7 +32,11 @@ export const getLoaderData = async (
   if (!schedule) {
     throw new Error("invalid id");
   }
-  const runs = await worker.getRuns({ scheduleId: schedule.id, authHeader });
+  const runs = await worker.getRuns({
+    scheduleId: schedule.id,
+    authHeader,
+    ...getRunsListOptions(request),
+  });
 
   const workers = await worker.getWorkers(authHeader);
   const activeWorkers = workers.filter(

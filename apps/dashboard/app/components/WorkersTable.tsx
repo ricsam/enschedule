@@ -135,7 +135,11 @@ const columns: ColumnDef<RowData, any>[] = [
   columnHelper.accessor("createdAt", {
     cell: (info) => {
       const date = info.getValue();
-      return formatDate(new Date(date), { verbs: false }).label;
+      return (
+        <Typography suppressHydrationWarning variant="inherit" color="inherit">
+          {formatDate(new Date(date), { verbs: false }).label}
+        </Typography>
+      );
     },
     header: "Age",
   }),

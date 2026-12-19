@@ -14,12 +14,26 @@ import { getWorker } from "~/createWorker.server";
 import { formatDate, formatDuration } from "~/utils/formatDate";
 import RunPage from "./RunPage";
 import { createMsButtons } from "./createMsButtons";
+import {
+  RUNS_TABLE_DEFAULT_SORTING,
+  RUNS_TABLE_SORTABLE_COLUMNS,
+} from "./runsTableParams";
 
 type RowData = SerializeFrom<PublicJobRun>;
 
 const columnHelper = createColumnHelper<RowData>();
 
-const columns: ColumnDef<RowData, any>[] = [
+/**
+ * A relative time, like "5 minutes ago", which can differ between the server
+ * render and the hydration
+ */
+const RelativeDate = ({ date }: { date: string }) => (
+  <Typography variant="inherit" component="span" suppressHydrationWarning>
+    {formatDate(new Date(date), { verbs: false }).label}
+  </Typography>
+);
+
+const runsColumns: ColumnDef<RowData, any>[] = [
   columnHelper.accessor("status", {
     id: "status",
     cell: (info) => {
@@ -68,8 +82,7 @@ const columns: ColumnDef<RowData, any>[] = [
   }),
   columnHelper.accessor("startedAt", {
     cell: (info) => {
-      const value = info.getValue();
-      return formatDate(new Date(value), { verbs: false }).label;
+      return <RelativeDate date={info.getValue()} />;
     },
     header: "Started",
   }),
@@ -102,7 +115,7 @@ const columns: ColumnDef<RowData, any>[] = [
       if (!value) {
         return "-";
       }
-      return formatDate(new Date(value), { verbs: false }).label;
+      return <RelativeDate date={value} />;
     },
     header: "Completed",
   }),
@@ -128,11 +141,16 @@ const columns: ColumnDef<RowData, any>[] = [
     enableSorting: true,
     header: "Worker",
     id: "worker",
+    accessorFn: (run) => {
+      if (typeof run.worker === "string") {
+        return run.worker;
+      }
+      return run.worker.title;
+    },
   },
   columnHelper.accessor("scheduledToRunAt", {
     cell: (info) => {
-      const value = info.getValue();
-      return formatDate(new Date(value), { verbs: false }).label;
+      return <RelativeDate date={info.getValue()} />;
     },
     header: "Scheduled for",
   }),
@@ -193,22 +211,29 @@ const columns: ColumnDef<RowData, any>[] = [
         </MuiLink>
       );
     },
-    enableSorting: true,
+    // The title of a function lives on the workers, not with the runs, so the
+    // database can't sort on it
+    enableSorting: false,
     header: "Function",
     id: "handler",
     accessorFn: (run) => {
       if (typeof run.jobDefinition === "string") {
         return run.jobDefinition;
       }
-      return (
-        <>
-          {run.jobDefinition.title} (v
-          {run.jobDefinition.version})
-        </>
-      );
+      return `${run.jobDefinition.title} (v${run.jobDefinition.version})`;
     },
   },
 ];
+
+// Sort only on the columns the worker can sort runs on
+const columns = runsColumns.map((column) => {
+  const id =
+    column.id ??
+    ("accessorKey" in column ? String(column.accessorKey) : undefined);
+  return id !== undefined && RUNS_TABLE_SORTABLE_COLUMNS.has(id)
+    ? column
+    : { ...column, enableSorting: false };
+});
 
 const { ToolbarWrapper, MsButtons } = createMsButtons({
   formAction: "/runs?index",
@@ -224,12 +249,7 @@ export default function RunsTable({
   return (
     <ExpandableTable
       id="RunsTable"
-      defaultSorting={[
-        {
-          id: "startedAt",
-          desc: true,
-        },
-      ]}
+      defaultSorting={RUNS_TABLE_DEFAULT_SORTING}
       rows={runs}
       count={count}
       title="Runs"

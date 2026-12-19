@@ -1,6 +1,5 @@
 import Button from "@mui/material/Button";
 import { useFetcher } from "@remix-run/react";
-import { produce } from "immer";
 import React from "react";
 import { createContext } from "~/utils/createContext";
 import { useTable } from "./EnhancedTableToolbar";
@@ -36,33 +35,18 @@ export const createMsButtons = ({
   );
 
   function ToolbarWrapper({ children }: { children: React.ReactNode }) {
-    const { table, setRowSelection, setPage } = useTable();
+    const { selectedRows, clearSelection } = useTable();
     const fetcher = useFetcher<{ deletedIds: number[] }>();
 
     const onSubmit = (action: string) => {
       const formData = new FormData();
-      const selectedIds: string[] = [];
-      const selectedIndexes: number[] = [];
-
-      table
-        .getSelectedRowModel()
-        .rows.forEach(({ original: { id }, index }) => {
-          selectedIds.push(id);
-          selectedIndexes.push(index);
-        });
-
-      selectedIds.forEach((selected) => {
-        formData.append("id", String(selected));
+      selectedRows.forEach(({ original: { id } }) => {
+        formData.append("id", String(id));
       });
       formData.set("action", action);
-      setPage(0);
-      setRowSelection(
-        produce((ob) => {
-          selectedIndexes.forEach((index) => {
-            delete ob[index];
-          });
-        })
-      );
+      // The action applies to every selected row. When rows are deleted and
+      // the page ends up past the last page, the table moves to the last one.
+      clearSelection();
       fetcher.submit(formData, { method: "post", action: formAction });
     };
 

@@ -23,6 +23,53 @@ const { reset, createRun, visitRunPages, login, addLoginCookie } = utils({
   },
 });
 
+/**
+ * The text "1–10 of 11" of a table's pagination. The table renders a moment
+ * after its URL changed, so assert on it with a retrying assertion such as
+ * `toHaveText`.
+ */
+const displayedRows = (page: Page) =>
+  page.locator('[data-testid="pagination"] .MuiTablePagination-displayedRows');
+
+const runIds = async (page: Page) =>
+  (
+    await page.locator('.table-row [data-testid="run-link"]').allInnerTexts()
+  ).map(Number);
+
+const workerApiHeaders = { "X-API-KEY": "secret_key" };
+
+/**
+ * The number of runs of a schedule, from the worker's API
+ */
+const countScheduleRuns = async (scheduleId: number) => {
+  const response = await fetch(
+    `${setup.workerUrl}/api/v1/runs?scheduleId=${scheduleId}&authHeader=${encodeURIComponent(
+      "Api-Key secret_key"
+    )}`,
+    { headers: workerApiHeaders }
+  );
+  return ((await response.json()) as { count: number }).count;
+};
+
+/**
+ * Runs the schedule `times` times through the worker's API, waiting for each
+ * run to start before the next one. A schedule that is about to run already
+ * (like one created to run now) would take the first request as its own run.
+ */
+const runScheduleNow = async (scheduleId: number, times: number) => {
+  for (let i = 0; i < times; i += 1) {
+    const before = await countScheduleRuns(scheduleId);
+    const response = await fetch(
+      `${setup.workerUrl}/api/v1/schedules/${scheduleId}/runs`,
+      { method: "POST", headers: workerApiHeaders }
+    );
+    expect(response.ok).toBe(true);
+    await expect
+      .poll(() => countScheduleRuns(scheduleId), { timeout: 30000 })
+      .toBeGreaterThan(before);
+  }
+};
+
 test.describe("Single-Run", () => {
   test("Should create new runs via chatbot, and then test the delete", async ({
     page,
@@ -149,15 +196,7 @@ test.describe("Multi runs", () => {
     await waitForNumRows(page, 11);
     expect(await numRows(page)).toBe(11);
 
-    const getPaginationText = async () => {
-      const innerText = await (
-        await page.$(
-          '[data-testid="pagination"] .MuiTablePagination-displayedRows'
-        )
-      )?.innerText();
-      return innerText;
-    };
-    expect(await getPaginationText()).toBe("1–11 of 11");
+    await expect(displayedRows(page)).toHaveText("1–11 of 11");
 
     await page.getByTestId("pagination").getByLabel("25").click();
     await page.getByRole("option", { name: "10", exact: true }).click();
@@ -166,24 +205,81 @@ test.describe("Multi runs", () => {
 
     await page.waitForSelector('[data-rows-per-page="10"]');
 
-    expect(await getPaginationText()).toBe("1–10 of 11");
+    await expect(displayedRows(page)).toHaveText("1–10 of 11");
     await page
       .getByTestId("pagination")
       .getByTestId("KeyboardArrowRightIcon")
       .click();
     await page.waitForURL(/page=2/);
-    expect(await getPaginationText()).toBe("11–11 of 11");
+    await expect(displayedRows(page)).toHaveText("11–11 of 11");
 
     await page.getByTestId("table-row-1").getByRole("checkbox").click();
     await page.getByTestId("ms-delete").click();
     await waitForNumRows(page, 10);
-    expect(await getPaginationText()).toBe("1–10 of 10");
+    // the second page is gone, the table moves to the last page
+    await expect(displayedRows(page)).toHaveText("1–10 of 10");
 
     await page.getByTestId("table-row-2").getByRole("checkbox").click();
     await page.getByTestId("table-row-3").getByRole("checkbox").click();
     await page.getByTestId("ms-delete").click();
     await waitForNumRows(page, 8);
     expect(await numRows(page)).toBe(8);
+  });
+  test("Paginates and sorts the runs of a schedule on the server", async ({
+    page,
+  }) => {
+    test.slow();
+    await reset(page);
+    await login(page);
+    await createRun(page, 1);
+    const scheduleId = Number(
+      new URL(page.url()).pathname.match(/\/schedules\/(\d+)/)![1]
+    );
+    // the run createRun scheduled, then 10 more, one after the other
+    await expect
+      .poll(() => countScheduleRuns(scheduleId), { timeout: 30000 })
+      .toBe(1);
+    await runScheduleNow(scheduleId, 10);
+
+    await page.goto(
+      `${setup.dashboardUrl}/schedules/${scheduleId}/runs?rowsPerPage=10`
+    );
+    await waitForNumRows(page, 11);
+    await expect(displayedRows(page)).toHaveText("1–10 of 11");
+    const firstPage = await runIds(page);
+    expect(firstPage).toHaveLength(10);
+    // newest first
+    expect(firstPage).toEqual([...firstPage].sort((a, b) => b - a));
+
+    // a selection stays on its page
+    await page.getByTestId("table-row-1").getByRole("checkbox").click();
+    await expect(page.getByTestId("num-selected")).toHaveText("1 selected");
+
+    await page
+      .getByTestId("pagination")
+      .getByTestId("KeyboardArrowRightIcon")
+      .click();
+    await page.waitForURL(/page=2/);
+    await expect(displayedRows(page)).toHaveText("11–11 of 11");
+    await expect.poll(() => runIds(page)).toHaveLength(1);
+    const secondPage = await runIds(page);
+    expect(firstPage).not.toContain(secondPage[0]);
+    await expect(page.getByTestId("num-selected")).toHaveCount(0);
+
+    // sorting starts over on the first page: a number column sorts
+    // descending first, then ascending
+    const idHeader = page.locator("th", { hasText: /^Id/ });
+    await page.getByRole("button", { name: /^Id/ }).click();
+    await page.waitForURL(/sorting=id\.desc/);
+    await expect(idHeader).toHaveAttribute("aria-sort", "descending");
+    await page.getByRole("button", { name: /^Id/ }).click();
+    await page.waitForURL(/sorting=id\.asc/);
+    await expect(idHeader).toHaveAttribute("aria-sort", "ascending");
+    expect(page.url()).not.toMatch(/page=/);
+    await expect
+      .poll(async () => (await runIds(page))[0])
+      .toBe(Math.min(...firstPage, ...secondPage));
+    await expect(displayedRows(page)).toHaveText("1–10 of 11");
   });
   test("Test multi delete on schedules", async ({ page }) => {
     await reset(page);
@@ -504,7 +600,13 @@ test.describe("Can update a single schedule", () => {
         .getByTestId("runAt-field");
       await runAtField.clear();
 
-      const now = format(new Date(), "yyyy-MM-dd'T'HH:mm:ss");
+      const runAt = new Date();
+      if (runAt.getSeconds() === 0) {
+        // A datetime-local input drops ":00" seconds from its value, and fill
+        // then fails with "Malformed value"
+        runAt.setSeconds(1);
+      }
+      const now = format(runAt, "yyyy-MM-dd'T'HH:mm:ss");
       await runAtField.fill(now);
 
       await page.click(
@@ -673,7 +775,8 @@ test.describe("Can do schedule multi actions", () => {
         }
       );
     };
-    await page.getByText("Next scheduled run").click();
+    // the schedules are sorted by runAt descending by default, a click
+    // sorts ascending
     await page.getByText("Next scheduled run").click();
     await page.waitForURL(/\?sorting=runAt\.asc/);
     await expectRunAt(1).toBe("in 23 hours");

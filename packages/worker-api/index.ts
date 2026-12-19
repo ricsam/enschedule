@@ -40,13 +40,30 @@ interface WorkerApiOptions {
 }
 
 export class NetworkError extends Error {
-  constructor(message: string) {
+  constructor(message: string, status?: number) {
     super(message);
     this.name = "NetworkError";
+    this.status = status;
   }
   public originalError?: Error;
   public cliMessage?: string;
+  /**
+   * The HTTP status code, when the worker responded with an error
+   */
+  public status?: number;
 }
+
+/**
+ * A request that fails with a client error (like 401 Unauthorized or 404 Not
+ * Found) fails the same way when it is sent again
+ */
+const isPermanentFailure = (error: unknown) =>
+  error instanceof NetworkError &&
+  error.status !== undefined &&
+  error.status >= 400 &&
+  error.status < 500 &&
+  error.status !== 408 &&
+  error.status !== 429;
 
 export class WorkerAPI {
   private hostname: string;
@@ -177,7 +194,7 @@ export class WorkerAPI {
                 if (res.statusMessage) {
                   statusMessage = `${res.statusCode} ${res.statusMessage}`;
                 }
-                const err = new NetworkError(statusMessage);
+                const err = new NetworkError(statusMessage, res.statusCode);
                 reject(err);
                 return;
               }
@@ -208,6 +225,10 @@ export class WorkerAPI {
       } catch (error) {
         attempt += 1;
         requestLog(`Attempt ${attempt} failed:`, String(error));
+
+        if (isPermanentFailure(error)) {
+          throw error;
+        }
 
         // If we've used all retries, throw the error
         if (attempt >= totalAttempts) {

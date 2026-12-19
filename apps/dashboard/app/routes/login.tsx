@@ -6,7 +6,7 @@ import React from "react";
 import { z } from "zod";
 import { RootLayout } from "~/components/Layout";
 import { getWorker } from "~/createWorker.server";
-import { getCookies } from "~/sessions";
+import { getCookies, setAccessToken } from "~/sessions";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const cookies = await getCookies(request);
@@ -45,7 +45,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
     });
   }
 
-  cookies.access.session.set("token", tokens.accessToken);
+  setAccessToken(cookies.access.session, tokens.accessToken);
   cookies.refresh.session.set("token", tokens.refreshToken);
   cookies.hasRefresh.session.set("hasRefreshToken", true);
 

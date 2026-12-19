@@ -1,7 +1,13 @@
 import { type LoaderFunction } from "@remix-run/node";
 import type { Theme } from "~/utils/theme-provider";
 import { getThemeSession } from "~/utils/theme.server";
-import { hasRefreshToken, refreshToken } from "./sessions";
+import {
+  ACCESS_TOKEN_REFRESH_SECONDS_LEFT,
+  getAccessTokenSecondsLeft,
+  getCookies,
+  hasRefreshToken,
+  refreshToken,
+} from "./sessions";
 import type { User } from "./types";
 import { authenticate } from "./utils/user.server";
 export type LoaderData = {
@@ -26,10 +32,15 @@ export const loader: LoaderFunction = async ({ request }) => {
     };
 
     try {
-      if (!session) {
-        if (await hasRefreshToken(request)) {
-          return refreshToken(request);
-        }
+      // Refresh the access token before it expires: the root loader runs
+      // again every few seconds while a page is open (see `useLiveData`), so
+      // the page's loaders and actions always get a valid token
+      const expiresSoon =
+        !session ||
+        getAccessTokenSecondsLeft((await getCookies(request)).access.session) <
+          ACCESS_TOKEN_REFRESH_SECONDS_LEFT;
+      if (expiresSoon && (await hasRefreshToken(request))) {
+        return refreshToken(request);
       }
     } catch (err) {
       // ignore

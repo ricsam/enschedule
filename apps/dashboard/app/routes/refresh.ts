@@ -1,9 +1,46 @@
 import type { ActionFunctionArgs, LoaderFunction } from "@remix-run/node";
 import { redirect } from "@remix-run/node";
 import { getWorker } from "~/createWorker.server";
-import { getCookies } from "~/sessions";
+import { getCookies, setAccessToken } from "~/sessions";
+import type { DashboardWorker } from "~/types";
 
-let existingTokenPromise: Promise<{ accessToken: string; refreshToken: string } | undefined> | undefined;
+type Tokens = { accessToken: string; refreshToken: string };
+
+/**
+ * The refreshes in progress or just done, by the refresh token they used.
+ * The worker replaces the refresh token on every refresh, so the requests of
+ * a browser that refresh with the same token at about the same time (loaders
+ * running in parallel, several tabs) share one refresh: a second refresh with
+ * the replaced token would fail and log the user out.
+ */
+const refreshes = new Map<string, Promise<Tokens | undefined>>();
+/**
+ * How long a refresh's tokens are handed out to requests that were sent with
+ * the old refresh token before the browser had received the new one
+ */
+const REUSE_REFRESH_MS = 10_000;
+
+const refreshTokens = (
+  worker: DashboardWorker,
+  refreshToken: string
+): Promise<Tokens | undefined> => {
+  let tokens = refreshes.get(refreshToken);
+  if (!tokens) {
+    // a refresh that fails logs the user out
+    tokens = worker.refreshToken(refreshToken).catch(() => undefined);
+    refreshes.set(refreshToken, tokens);
+    void tokens.then((result) => {
+      if (result) {
+        setTimeout(() => {
+          refreshes.delete(refreshToken);
+        }, REUSE_REFRESH_MS);
+      } else {
+        refreshes.delete(refreshToken);
+      }
+    });
+  }
+  return tokens;
+};
 
 export const loader: LoaderFunction = async ({ request, context }) => {
   const url = new URL(request.url);
@@ -36,16 +73,13 @@ export const loader: LoaderFunction = async ({ request, context }) => {
   }
 
   const worker = await getWorker(context.worker);
-  const tokenPromise = existingTokenPromise ?? worker.refreshToken(refreshToken);
-  existingTokenPromise = tokenPromise;
-  const tokens = await tokenPromise;
-  existingTokenPromise = undefined;
+  const tokens = await refreshTokens(worker, refreshToken);
 
   if (!tokens) {
     return errorRedirect();
   }
 
-  cookies.access.session.set("token", tokens.accessToken);
+  setAccessToken(cookies.access.session, tokens.accessToken);
   cookies.refresh.session.set("token", tokens.refreshToken);
   cookies.hasRefresh.session.set("hasRefreshToken", true);
 

@@ -1,5 +1,7 @@
 import type { AuthHeader } from "@enschedule/types";
+import type { Session } from "@remix-run/node";
 import { createCookieSessionStorage, redirect } from "@remix-run/node";
+import jwt from "jsonwebtoken";
 import { z } from "zod";
 
 type SessionFlashData = {
@@ -8,6 +10,10 @@ type SessionFlashData = {
 
 type SessionData = {
   token: string;
+  /**
+   * When the dashboard received the access token, in ms since the epoch
+   */
+  receivedAt: number;
 };
 
 let httpsOnlyCookies = false;
@@ -133,8 +139,15 @@ export async function getAuthHeader(
 ): Promise<z.output<typeof AuthHeader>> {
   const cookies = await getCookies(request);
 
-  if (cookies.access.session.has("token")) {
-    return `Jwt ${cookies.access.session.get("token")}`;
+  const token = cookies.access.session.get("token");
+  // A token that is about to expire would be rejected by the worker before
+  // the request is done with it
+  if (
+    token &&
+    getAccessTokenSecondsLeft(cookies.access.session) >
+      ACCESS_TOKEN_MIN_SECONDS_LEFT
+  ) {
+    return `Jwt ${token}`;
   }
   if (await hasRefreshToken(request)) {
     const refreshRedirect = await refreshToken(request);
@@ -153,6 +166,48 @@ export async function hasRefreshToken(request: Request) {
     request.headers.get("Cookie")
   );
   return Boolean(session.get("hasRefreshToken"));
+}
+
+/**
+ * Access tokens are short-lived (30 seconds). While a page is open, the root
+ * loader, which runs again every few seconds (see `useLiveData`), refreshes
+ * the access token once it has less than this many seconds left, so that the
+ * loaders and actions always have a valid token.
+ */
+export const ACCESS_TOKEN_REFRESH_SECONDS_LEFT = 20;
+/**
+ * A token with less time left is not sent to the worker anymore: the request
+ * could reach the worker after the token expired.
+ */
+const ACCESS_TOKEN_MIN_SECONDS_LEFT = 3;
+
+type AccessTokenSession = Session<SessionData, SessionFlashData>;
+
+export function setAccessToken(session: AccessTokenSession, token: string) {
+  session.set("token", token);
+  session.set("receivedAt", Date.now());
+}
+
+/**
+ * The number of seconds until the session's access token expires, 0 when it
+ * has none. It is counted from when the dashboard received the token, so
+ * that a difference between the clocks of the dashboard and the worker that
+ * issued the token doesn't matter.
+ */
+export function getAccessTokenSecondsLeft(session: AccessTokenSession) {
+  const token = session.get("token");
+  const payload = token ? jwt.decode(token) : null;
+  if (!payload || typeof payload !== "object") {
+    return 0;
+  }
+  if (typeof payload.exp !== "number") {
+    return Infinity;
+  }
+  const receivedAt = session.get("receivedAt");
+  if (typeof payload.iat === "number" && typeof receivedAt === "number") {
+    return payload.exp - payload.iat - (Date.now() - receivedAt) / 1000;
+  }
+  return payload.exp - Date.now() / 1000;
 }
 
 export async function getCookies(request: Request) {

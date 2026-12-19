@@ -147,7 +147,7 @@ export class Setup {
     console.log("Successfully created database", this.TEST_DB);
 
     console.log("Migrating", this.TEST_DB);
-    await this.asyncExec("pnpm run seed", {
+    await this.asyncExec("bun run seed", {
       env: {
         ...process.env,
         ...this.workerEnvs,
@@ -177,7 +177,7 @@ export class Setup {
       const id = `[${cmd.join(",")} in ${path.relative(this.cwd, cwd)}]`;
       const log = (...msg: any[]) => console.log(id, ...msg);
       const getPort = async () => {
-        let server = spawn("pnpm", cmd, {
+        let server = spawn("bun", cmd, {
           env: env(0),
           stdio: ["inherit", "pipe", "pipe"],
           cwd,
@@ -298,7 +298,7 @@ export class Setup {
     const dashboardPwd = path.join(this.cwd, "apps/dashboard");
 
     // Start the second worker server
-    const worker2 = spawn("pnpm", ["run", "serve"], {
+    const worker2 = spawn("bun", ["run", "serve"], {
       env: { ...process.env, ...this.workerEnvs },
       stdio: ["inherit", "pipe", "inherit"],
       cwd: this.workerPwd,

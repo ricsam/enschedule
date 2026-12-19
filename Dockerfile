@@ -1,13 +1,13 @@
+# Bun installs the dependencies; the images run on Node.
+# oven/bun:1.4.5, pinned by its multi-platform index digest (linux/amd64 and linux/arm64)
+FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS bun
+
 # BASE
 FROM node:18-slim AS base
 LABEL org.opencontainers.image.source=https://github.com/ricsam/enschedule
 LABEL org.opencontainers.image.licenses=MIT
 WORKDIR /app
-ENV PNPM_HOME="/pnpm"
-ENV PATH="$PNPM_HOME:$PATH"
 ENV NODE_ENV=production
-RUN corepack enable
-RUN pnpm install turbo --global
 
 RUN apt-get update && \
     apt-get install -y jq moreutils && \
@@ -16,11 +16,17 @@ RUN apt-get update && \
 RUN npm config set fetch-retry-mintimeout 20000 && \
     npm config set fetch-retry-maxtimeout 120000
 
+# The stages that install and build bring Bun; the worker and dashboard images don't
+FROM base AS bun-base
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+RUN ln -s /usr/local/bin/bun /usr/local/bin/bunx
+
 # INSTALL BASE
-FROM base AS install-base
+FROM bun-base AS install-base
 COPY . .
 RUN ./release-package.sh
-RUN turbo prune \
+# The repository's own turbo (2.0.14) can't prune a bun.lock; 2.11.15 can, with frozen installs of the result
+RUN bunx turbo@2.11.15 prune \
   --scope="@enschedule/worker" \
   --scope="@enschedule/worker-cli" \
   --scope="@enschedule/dashboard" \
@@ -30,17 +36,17 @@ RUN turbo prune \
 
 RUN rm -rf /app/out/**/node_modules
 
-FROM base AS prod-deps
+FROM bun-base AS prod-deps
 COPY --from=install-base /app/out/json/ .
-COPY --from=install-base /app/out/pnpm-lock.yaml /app/out/pnpm-workspace.yaml ./
-RUN pnpm install --prod --frozen-lockfile
+COPY --from=install-base /app/out/bun.lock /app/bunfig.toml ./
+RUN bun install --production --frozen-lockfile
 
-FROM base AS build
+FROM bun-base AS build
 COPY --from=install-base /app/out/json/ .
-COPY --from=install-base /app/out/pnpm-lock.yaml /app/out/pnpm-workspace.yaml ./
-RUN NODE_ENV="development" pnpm install --frozen-lockfile
+COPY --from=install-base /app/out/bun.lock /app/bunfig.toml ./
+RUN NODE_ENV="development" bun install --frozen-lockfile
 COPY --from=install-base /app/out/full/ .
-RUN turbo build
+RUN bunx turbo build
 
 # Worker image
 FROM base AS worker

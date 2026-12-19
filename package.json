@@ -15,9 +15,20 @@
     "tsconfig": "workspace:*",
     "turbo": "^2.0.14"
   },
-  "packageManager": "pnpm@9.0.6",
+  "packageManager": "bun@1.4.5",
   "name": "enschedule-2",
   "dependencies": {
     "@changesets/cli": "^2.27.7"
-  }
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "tests/*",
+    "functions/*",
+    "website"
+  ],
+  "trustedDependencies": [
+    "esbuild",
+    "sqlite3"
+  ]
 }

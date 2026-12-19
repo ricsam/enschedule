@@ -146,8 +146,14 @@ RUN cp -r /app/functions/* ./node_modules/@enschedule/
 RUN echo "HOST=0.0.0.0 npm run docker:start" > docker-entry.sh && \
     chmod +x docker-entry.sh
 
+# Without MONO_REPO_BUILD, the server bundle inlines the @enschedule/* packages and so requires their
+# dependencies (debug, express, pg, sequelize, umzug, ...), which the dashboard doesn't declare. pnpm's
+# .bin/remix-serve shim found them through NODE_PATH: remix-serve's own dependencies, then pnpm's hoisted
+# node_modules. Bun links .bin/remix-serve straight to its script, so the entry sets the same lookup with
+# Bun's directories (the same versions resolve as in the pnpm-built image).
 RUN echo '#!/bin/bash' > docker-entry.sh && \
     echo 'HOST=0.0.0.0 \\' >> docker-entry.sh && \
+    echo 'NODE_PATH="$(cd -P /app/apps/dashboard/node_modules/@remix-run/serve/../.. && pwd -P):/app/node_modules/.bun/node_modules${NODE_PATH:+:$NODE_PATH}" \\' >> docker-entry.sh && \
     echo 'ENSCHEDULE_ACCESS_TOKEN_SECRET=${ENSCHEDULE_ACCESS_TOKEN_SECRET:-$(/app/random-token.sh ENSCHEDULE_ACCESS_TOKEN_SECRET)} \\' >> docker-entry.sh && \
     echo 'ENSCHEDULE_REFRESH_TOKEN_SECRET=${ENSCHEDULE_REFRESH_TOKEN_SECRET:-$(/app/random-token.sh ENSCHEDULE_REFRESH_TOKEN_SECRET)} \\' >> docker-entry.sh && \
     echo 'ENSCHEDULE_COOKIE_SESSION_SECRET=${ENSCHEDULE_COOKIE_SESSION_SECRET:-$(/app/random-token.sh ENSCHEDULE_COOKIE_SESSION_SECRET)} \\' >> docker-entry.sh && \

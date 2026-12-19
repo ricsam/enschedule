@@ -21,7 +21,8 @@
     "dev": "ts-node ./index.ts"
   },
   "files": [
-    "index.ts"
+    "index.ts",
+    "dist/index.js"
   ],
   "devDependencies": {
     "@types/node": "^20.5.2",

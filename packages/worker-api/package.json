@@ -20,6 +20,11 @@
     "lint": "eslint -f visualstudio .",
     "build": "tsc -p ./tsconfig.json"
   },
+  "files": [
+    "index.ts",
+    "dist",
+    "CHANGELOG.md"
+  ],
   "devDependencies": {
     "@types/node": "^20.5.2",
     "eslint-config-custom": "workspace:*",

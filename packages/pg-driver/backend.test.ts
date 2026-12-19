@@ -4,7 +4,7 @@
 
 import { PublicJobRun, WorkerStatus } from "@enschedule/types";
 import { z } from "zod";
-import { Schedule, TestBackend, createJobDefinition } from "./backend";
+import { Group, Schedule, TestBackend, createJobDefinition } from "./backend";
 import { envSequalizeOptions } from "./env-sequalize-options";
 jest.setTimeout(60000);
 
@@ -435,7 +435,7 @@ registerTests((getBackend: () => TestBackend) => {
         "0 * * * *"
       );
       expect(sig).toMatchInlineSnapshot(
-        `"http_request-0-{"url":"http://localhost:8080"}-0 0 * * * *"`
+        `"http_request-cron-expression-{"url":"http://localhost:8080"}-0 0 * * * *"`
       );
     });
     it("should not create duplicated jobs", async () => {
@@ -1370,6 +1370,207 @@ registerTests((getBackend: () => TestBackend) => {
         new Date(runsWithDurationSorting.rows[24].finishedAt!).getTime() -
           new Date(runsWithDurationSorting.rows[24].startedAt!).getTime()
       );
+    });
+
+    const getAllPages = async (
+      options: Omit<Parameters<TestBackend["getRuns"]>[0], "offset">,
+      pageSize: number,
+      numPages: number
+    ) => {
+      const pages: { count: number; ids: number[] }[] = [];
+      for (let page = 0; page < numPages; page += 1) {
+        const result = await backend.getRuns({
+          ...options,
+          limit: pageSize,
+          offset: page * pageSize,
+        });
+        pages.push({
+          count: result.count,
+          ids: result.rows.map((run) => run.id),
+        });
+      }
+      return pages;
+    };
+
+    it("should paginate exactly when runs are shared with several users and groups", async () => {
+      const handler = httpJobDeclaration();
+      backend.registerJob(handler);
+      await backend.registerWorker();
+      const viewer = await backend.register({
+        admin: false,
+        name: "viewer",
+        password: "hello",
+        username: "viewer",
+      });
+      const groupMember = await backend.register({
+        admin: false,
+        name: "group member",
+        password: "hello",
+        username: "group-member",
+      });
+      const other = await backend.register({
+        admin: false,
+        name: "other",
+        password: "hello",
+        username: "other",
+      });
+      const outsider = await backend.register({
+        admin: false,
+        name: "outsider",
+        password: "hello",
+        username: "outsider",
+      });
+      if (
+        !viewer.access ||
+        !groupMember.access ||
+        !other.access ||
+        !outsider.access
+      ) {
+        throw new Error("user not created");
+      }
+      const team = await Group.create({
+        groupName: "team",
+        title: "Team",
+        description: "team",
+      });
+      // the association mixins (team.addUser) stay bound to the first backend
+      // instance of the process, so add the membership on this instance
+      await backend.getSequelize().models.UserGroupAssociation.create({
+        UserId: groupMember.user.id,
+        GroupId: team.id,
+      });
+      const otherTeam = await Group.create({
+        groupName: "other-team",
+        title: "Other team",
+        description: "other team",
+      });
+
+      const [schedule] = await backend.createJobSchedule({
+        functionId: "http_request",
+        title: "shared",
+        description: "shared with several users and groups",
+        functionVersion: 1,
+        data: jobData,
+        options: {
+          defaultRunAccess: {
+            view: {
+              users: [viewer.user.id, other.user.id, groupMember.user.id],
+              groups: [team.id, otherTeam.id],
+            },
+          },
+        },
+      });
+      const numRuns = 23;
+      for (let i = 0; i < numRuns; i += 1) {
+        await backend.runScheduleNow(schedule.id);
+        await awaitOverdueJobs(backend);
+      }
+
+      const expectExactPages = async (
+        authHeader: Parameters<TestBackend["getRuns"]>[0]["authHeader"]
+      ) => {
+        // all runs start at the same (mocked) time, so the order needs a
+        // tiebreaker to give every run exactly one page
+        const pages = await getAllPages(
+          { authHeader, order: [["startedAt", "DESC"]] },
+          10,
+          3
+        );
+        expect(pages.map((page) => page.count)).toEqual([
+          numRuns,
+          numRuns,
+          numRuns,
+        ]);
+        expect(pages.map((page) => page.ids.length)).toEqual([10, 10, 3]);
+        const ids = pages.flatMap((page) => page.ids);
+        expect(new Set(ids).size).toBe(numRuns);
+        // newest run first, as the tiebreaker follows the first sort direction
+        expect(ids).toEqual([...ids].sort((a, b) => b - a));
+      };
+
+      await expectExactPages("Api-Key secret");
+      await expectExactPages(`Jwt ${viewer.access.accessToken}`);
+      await expectExactPages(`Jwt ${groupMember.access.accessToken}`);
+
+      const outsiderRuns = await backend.getRuns({
+        authHeader: `Jwt ${outsider.access.accessToken}`,
+      });
+      expect(outsiderRuns.count).toBe(0);
+      expect(outsiderRuns.rows).toHaveLength(0);
+    });
+
+    it("should sort on every runs table column without failing and keep pages stable", async () => {
+      const handler = httpJobDeclaration();
+      backend.registerJob(handler);
+      await backend.registerWorker();
+      const schedules = [];
+      for (const title of ["b schedule", "a schedule", "c schedule"]) {
+        // schedules with equal data are deduplicated, so vary the data
+        const [schedule] = await backend.createJobSchedule({
+          functionId: "http_request",
+          title,
+          description: "description",
+          functionVersion: 1,
+          data: { url: `http://localhost:1234/${title.replace(/ /g, "-")}` },
+        });
+        schedules.push(schedule);
+      }
+      for (let i = 0; i < 4; i += 1) {
+        for (const schedule of schedules) {
+          await backend.runScheduleNow(schedule.id);
+          await awaitOverdueJobs(backend);
+        }
+      }
+      const numRuns = 12;
+
+      for (const column of [
+        "id",
+        "startedAt",
+        "finishedAt",
+        "scheduledToRunAt",
+        "exitSignal",
+        "duration",
+        "worker",
+        "schedule",
+        "handler",
+        // not sortable in the database, ignored
+        "status",
+        "constructor",
+        "no-such-column",
+      ]) {
+        for (const direction of ["ASC", "DESC"] as const) {
+          const pages = await getAllPages(
+            { authHeader: "Api-Key secret", order: [[column, direction]] },
+            5,
+            3
+          );
+          const ids = pages.flatMap((page) => page.ids);
+          expect(pages.map((page) => page.count)).toEqual([
+            numRuns,
+            numRuns,
+            numRuns,
+          ]);
+          expect(ids).toHaveLength(numRuns);
+          expect(new Set(ids).size).toBe(numRuns);
+        }
+      }
+
+      const bySchedule = await backend.getRuns({
+        authHeader: "Api-Key secret",
+        order: [["schedule", "ASC"]],
+        limit: numRuns,
+      });
+      expect(
+        bySchedule.rows.map((run) =>
+          typeof run.jobSchedule === "string"
+            ? run.jobSchedule
+            : run.jobSchedule.title
+        )
+      ).toEqual([
+        ...Array(4).fill("a schedule"),
+        ...Array(4).fill("b schedule"),
+        ...Array(4).fill("c schedule"),
+      ]);
     });
   });
 });

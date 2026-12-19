@@ -316,30 +316,38 @@ export const RunHandlerInCpSchema = z.object({
 export type RunHandlerInCp = z.output<typeof RunHandlerInCpSchema>;
 //#endregion
 
-const StringToOptionalPositiveIntSchema = z
-  .string()
-  .optional()
-  .transform((value, ctx) => {
-    if (typeof value === "undefined") {
-      return undefined;
-    }
-    const parsed = parseInt(value, 10);
-    if (Number.isNaN(parsed)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Not a number",
-      });
-      return z.NEVER;
-    }
-    if (parsed <= 0 || !Number.isInteger(parsed)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Not a postive integer",
-      });
-      return z.NEVER;
-    }
-    return parsed;
-  });
+const stringToOptionalIntSchema = (min: 0 | 1) =>
+  z
+    .string()
+    .optional()
+    .transform((value, ctx) => {
+      if (typeof value === "undefined") {
+        return undefined;
+      }
+      const parsed = parseInt(value, 10);
+      if (Number.isNaN(parsed)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Not a number",
+        });
+        return z.NEVER;
+      }
+      if (parsed < min || !Number.isInteger(parsed)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            min === 0 ? "Not a non-negative integer" : "Not a postive integer",
+        });
+        return z.NEVER;
+      }
+      return parsed;
+    });
+
+const StringToOptionalPositiveIntSchema = stringToOptionalIntSchema(1);
+/**
+ * An offset can be 0, the first row
+ */
+const StringToOptionalNonNegativeIntSchema = stringToOptionalIntSchema(0);
 
 export type ListRunsOptions = z.output<typeof ListRunsOptionsSerializedSchema>;
 
@@ -382,7 +390,7 @@ export const ListRunsOptionsSerializedSchema = z.object({
       });
     }),
   limit: StringToOptionalPositiveIntSchema,
-  offset: StringToOptionalPositiveIntSchema,
+  offset: StringToOptionalNonNegativeIntSchema,
   authHeader: AuthHeader,
 });
 

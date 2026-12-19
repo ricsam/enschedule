@@ -58,7 +58,7 @@ import type {
   InferCreationAttributes,
   NonAttribute,
   Optional,
-  Order,
+  OrderItem,
   WhereOptions,
 } from "sequelize";
 import { DataTypes, Model, Op, Sequelize } from "sequelize";
@@ -328,6 +328,27 @@ const getRunStatus = (run: Run): RunStatus => {
   }
   return status;
 };
+
+/**
+ * The runs list can be ordered by these columns. The keys are the column ids
+ * clients sort on (the dashboard's runs table ids and the Run attribute
+ * names), the values the Run attributes (or `duration`) they order by.
+ * Computed columns such as the status can't be sorted on in the database.
+ */
+const runOrderColumns = new Map<string, readonly string[]>([
+  ["id", ["id"]],
+  ["startedAt", ["startedAt"]],
+  ["finishedAt", ["finishedAt"]],
+  ["scheduledToRunAt", ["scheduledToRunAt"]],
+  ["exitSignal", ["exitSignal"]],
+  ["duration", ["duration"]],
+  ["worker", ["workerTitle"]],
+  ["workerTitle", ["workerTitle"]],
+  ["schedule", ["scheduleTitle"]],
+  ["scheduleTitle", ["scheduleTitle"]],
+  ["handler", ["functionId", "functionVersion"]],
+  ["functionId", ["functionId", "functionVersion"]],
+]);
 
 export const createPublicJobRun = (
   run: Run,
@@ -1623,6 +1644,86 @@ export class PrivateBackend {
     return { definition: def, version, migrateData: (data) => data };
   }
   /* eslint-enable */
+
+  /**
+   * `(SELECT "RunId" FROM <accessTable> WHERE <principalColumn> IN (...ids))`,
+   * the runs that the given users or groups have been granted access to
+   */
+  private runAccessSubquery(
+    accessTable: "RunUserViewAccess" | "RunGroupViewAccess",
+    principalColumn: "UserId" | "GroupId",
+    principalIds: number[]
+  ) {
+    const queryInterface = this.sequelize.getQueryInterface();
+    const ids = principalIds
+      .map((principalId) => this.sequelize.escape(principalId))
+      .join(", ");
+    return this.sequelize.literal(
+      `(SELECT ${queryInterface.quoteIdentifier(
+        "RunId"
+      )} FROM ${queryInterface.quoteIdentifier(
+        accessTable
+      )} WHERE ${queryInterface.quoteIdentifier(principalColumn)} IN (${ids}))`
+    );
+  }
+
+  private getRunDurationSQL() {
+    switch (this.sequelize.getDialect()) {
+      case "postgres":
+      case "mysql":
+      case "mariadb":
+        // These databases support direct date subtraction
+        return this.sequelize.literal(
+          `("Run"."finishedAt" - "Run"."startedAt")`
+        );
+      case "sqlite":
+        // SQLite requires conversion to Unix timestamps
+        return this.sequelize.literal(
+          `(strftime('%s', "Run"."finishedAt") - strftime('%s', "Run"."startedAt"))`
+        );
+      case "mssql":
+        // MSSQL uses DATEDIFF to calculate difference in seconds
+        return this.sequelize.literal(
+          `DATEDIFF(second, "Run"."startedAt", "Run"."finishedAt")`
+        );
+      default:
+        throw new Error(`Unsupported dialect: ${this.sequelize.getDialect()}`);
+    }
+  }
+
+  /**
+   * Translates the requested order (column ids, as the dashboard's runs table
+   * names them, or Run attribute names) to an ORDER BY. Columns that can't be
+   * sorted on in the database are skipped, and the run id always comes last,
+   * so that pages stay stable when the sort keys of several runs are equal.
+   */
+  private getRunsOrder(requestedOrder: ListRunsOptions["order"]): OrderItem[] {
+    const order: OrderItem[] = [];
+    const orderedAttributes = new Set<string>();
+    let firstDirection: "ASC" | "DESC" | undefined;
+    for (const [columnId, direction] of requestedOrder ?? []) {
+      const attributes = runOrderColumns.get(columnId);
+      if (!attributes) {
+        continue;
+      }
+      firstDirection = firstDirection ?? direction;
+      for (const attribute of attributes) {
+        if (orderedAttributes.has(attribute)) {
+          continue;
+        }
+        orderedAttributes.add(attribute);
+        order.push([
+          attribute === "duration" ? this.getRunDurationSQL() : attribute,
+          direction,
+        ]);
+      }
+    }
+    if (!orderedAttributes.has("id")) {
+      order.push(["id", firstDirection ?? "ASC"]);
+    }
+    return order;
+  }
+
   public async getRuns({
     scheduleId,
     order: frontEndOrder,
@@ -1640,75 +1741,45 @@ export class PrivateBackend {
       return { count: 0, rows: [] };
     }
 
-    const orConditions = [];
+    const where: {
+      scheduleId?: number;
+      [Op.or]?: WhereOptions<Run>[];
+    } = {};
 
     if (!userAuth.admin) {
+      // Filter on the access tables with subqueries rather than joining them:
+      // a run that several users or groups may view would otherwise appear
+      // once per grant, inflating the count and shifting LIMIT/OFFSET pages.
+      const visibleRuns: WhereOptions<Run>[] = [];
       if (userAuth.userId !== undefined) {
-        // Condition for runs where the user has direct access
-        orConditions.push({
-          "$userViewAccess.id$": {
-            [Op.eq]: userAuth.userId,
+        visibleRuns.push({
+          id: {
+            [Op.in]: this.runAccessSubquery("RunUserViewAccess", "UserId", [
+              userAuth.userId,
+            ]),
           },
         });
       }
-
       if (userAuth.groups.length > 0) {
-        // Condition for runs where the user's groups have access
-        orConditions.push({
-          "$groupViewAccess.id$": {
-            [Op.in]: userAuth.groups,
+        visibleRuns.push({
+          id: {
+            [Op.in]: this.runAccessSubquery(
+              "RunGroupViewAccess",
+              "GroupId",
+              userAuth.groups
+            ),
           },
         });
       }
-      // If no username and no groups, return an empty array
-      if (orConditions.length === 0) {
+      // A user without an id and without groups can't view any run
+      if (visibleRuns.length === 0) {
         return { count: 0, rows: [] };
       }
-    }
-
-    const where: { scheduleId?: number; [Op.or]?: typeof orConditions } = {};
-
-    if (orConditions.length > 0) {
-      where[Op.or] = orConditions;
+      where[Op.or] = visibleRuns;
     }
 
     if (typeof scheduleId === "number") {
       where.scheduleId = scheduleId;
-    }
-
-    let order: Order | undefined = frontEndOrder;
-    if (frontEndOrder) {
-      const getDurationSQL = () => {
-        switch (this.sequelize.getDialect()) {
-          case "postgres":
-          case "mysql":
-          case "mariadb":
-            // These databases support direct date subtraction
-            return this.sequelize.literal(
-              `("Run"."finishedAt" - "Run"."startedAt")`
-            );
-          case "sqlite":
-            // SQLite requires conversion to Unix timestamps
-            return this.sequelize.literal(
-              `(strftime('%s', "Run"."finishedAt") - strftime('%s', "Run"."startedAt"))`
-            );
-          case "mssql":
-            // MSSQL uses DATEDIFF to calculate difference in seconds
-            return this.sequelize.literal(
-              `DATEDIFF(second, "Run"."startedAt", "Run"."finishedAt")`
-            );
-          default:
-            throw new Error(
-              `Unsupported dialect: ${this.sequelize.getDialect()}`
-            );
-        }
-      };
-      order = frontEndOrder.map((o) => {
-        if (o[0] === "duration") {
-          return [getDurationSQL(), o[1]];
-        }
-        return o;
-      });
     }
 
     const { count, rows } = await Run.findAndCountAll({
@@ -1731,24 +1802,14 @@ export class PrivateBackend {
           ],
         },
         { model: Worker, as: "worker" },
-        {
-          model: User,
-          as: "userViewAccess",
-          attributes: ["id"],
-          through: { attributes: [] },
-        },
-        {
-          model: Group,
-          as: "groupViewAccess",
-          attributes: ["id"],
-          through: { attributes: [] },
-        },
       ],
       where,
-      limit: limit ?? 25,
-      order,
+      distinct: true,
+      col: "id",
+      limit: limit && limit > 0 ? limit : 25,
+      order: this.getRunsOrder(frontEndOrder),
       subQuery: false,
-      offset: offset ?? 0,
+      offset: offset && offset > 0 ? offset : 0,
     });
 
     const workers = await this.getWorkers(authHeader);

@@ -107,4 +107,29 @@ describe("ListRunsOptionsSerializedSchema", () => {
       authHeader: "Jwt authHeader",
     });
   });
+  it("should accept the first page's offset, 0, but no negative offset or limit 0", () => {
+    expect(
+      ListRunsOptionsSerializedSchema.parse({
+        limit: "25",
+        offset: "0",
+        authHeader: "Jwt authHeader",
+      })
+    ).toEqual({
+      limit: 25,
+      offset: 0,
+      authHeader: "Jwt authHeader",
+    });
+    expect(() =>
+      ListRunsOptionsSerializedSchema.parse({
+        offset: "-25",
+        authHeader: "Jwt authHeader",
+      })
+    ).toThrow();
+    expect(() =>
+      ListRunsOptionsSerializedSchema.parse({
+        limit: "0",
+        authHeader: "Jwt authHeader",
+      })
+    ).toThrow();
+  });
 });
